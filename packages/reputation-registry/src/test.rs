@@ -314,3 +314,62 @@ fn test_activity_timestamp_equal_and_large_jump() {
     assert_eq!(activities.get(1).unwrap().timestamp, 1_700_000_000);
     assert_eq!(activities.get(2).unwrap().timestamp, 100_000_000_000);
 }
+
+// ── #633 #634 #640 #641: scoring helpers and default counters ────────────
+
+#[test]
+fn qualifies_for_circle_enforces_min_score_and_completions() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        crate::scoring::set_score(&env, &member, 100);
+
+        assert!(crate::scoring::qualifies_for_circle(&env, &member, 100, false));
+        assert!(!crate::scoring::qualifies_for_circle(&env, &member, 101, false));
+        assert!(!crate::scoring::qualifies_for_circle(&env, &member, 100, true));
+
+        crate::storage::increment_completions(&env, &member);
+        assert!(crate::scoring::qualifies_for_circle(&env, &member, 100, true));
+    });
+}
+
+#[test]
+fn scoring_set_score_writes_the_value_storage_reads() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        crate::scoring::set_score(&env, &member, 640);
+
+        assert_eq!(crate::storage::get_score(&env, &member), 640);
+        assert_eq!(crate::scoring::get_score(&env, &other), 0);
+    });
+}
+
+#[test]
+fn get_defaults_is_zero_for_a_member_with_no_record() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        assert_eq!(crate::storage::get_defaults(&env, &member), 0);
+    });
+}
+
+#[test]
+fn increment_defaults_changes_only_that_members_default_count() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        crate::storage::increment_defaults(&env, &member);
+
+        assert_eq!(crate::storage::get_defaults(&env, &member), 1);
+        assert_eq!(crate::storage::get_defaults(&env, &other), 0);
+        assert_eq!(crate::storage::get_completions(&env, &member), 0);
+        assert_eq!(crate::storage::get_score(&env, &member), 0);
+    });
+}
