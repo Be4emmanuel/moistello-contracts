@@ -1183,3 +1183,30 @@ fn test_timestamp_large_jump_handles_time_weight_and_claim() {
     assert!(staking_client.try_claim(&user).is_ok());
     assert!(staking_client.get_unbonding(&user).is_none());
 }
+
+// ── #629: stake position query ───────────────────────────────────────────
+
+#[test]
+fn test_get_stake_reports_only_the_stakers_position() {
+    let (env, admin, user, token) = setup_test_env();
+    let staking_client = deploy_staking_contract(&env, &admin, &token);
+    let stranger = Address::generate(&env);
+
+    assert!(staking_client.get_stake(&user).is_none());
+
+    staking_client.stake(&user, &100_0000000, &1);
+
+    let stake = staking_client.get_stake(&user).unwrap();
+    assert_eq!(stake.amount, 100_0000000);
+    assert_eq!(stake.period, StakingPeriod::OneMonth);
+    assert!(staking_client.get_stake(&stranger).is_none());
+}
+
+#[test]
+fn test_get_stake_stays_empty_after_rejected_stake() {
+    let (env, admin, user, token) = setup_test_env();
+    let staking_client = deploy_staking_contract(&env, &admin, &token);
+
+    assert!(staking_client.try_stake(&user, &0, &1).is_err());
+    assert!(staking_client.get_stake(&user).is_none());
+}
