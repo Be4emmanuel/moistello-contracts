@@ -154,4 +154,45 @@ mod tests {
             assert_eq!(stored, None);
         });
     }
+
+    // ── upgrade_contract coverage (#657) ──────────────────────────────────
+
+    /// The smallest valid Wasm module: magic number and version only.
+    const EMPTY_WASM: &[u8] = &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+    #[test]
+    fn test_upgrade_contract_installs_uploaded_wasm_and_emits_event() {
+        let (env, contract_id, admin) = setup();
+        let hash = env.deployer().upload_contract_wasm(EMPTY_WASM);
+        env.as_contract(&contract_id, || {
+            assert_eq!(upgrade_contract(&env, &admin, &hash), Ok(()));
+        });
+        assert_eq!(
+            env.events().all().filter_by_contract(&contract_id).events().len(),
+            1
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_upgrade_contract_rejects_a_hash_that_was_never_uploaded() {
+        let (env, contract_id, admin) = setup();
+        let unknown = BytesN::from_array(&env, &[7u8; 32]);
+        env.as_contract(&contract_id, || {
+            let _ = upgrade_contract(&env, &admin, &unknown);
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_upgrade_contract_requires_the_admin_to_authorize() {
+        // No mock_all_auths: the admin's authorization is required and absent.
+        let env = Env::default();
+        let contract_id = env.register(UpgradeTestContract, ());
+        let admin = Address::generate(&env);
+        let hash = env.deployer().upload_contract_wasm(EMPTY_WASM);
+        env.as_contract(&contract_id, || {
+            let _ = upgrade_contract(&env, &admin, &hash);
+        });
+    }
 }
