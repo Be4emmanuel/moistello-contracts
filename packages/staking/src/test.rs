@@ -778,6 +778,52 @@ fn test_query_stakers_page_pagination_and_bounds() {
     assert_eq!(page_max.next_cursor, 2);
 }
 
+// ── Issues #630 #631 #632 — top-up refusals, unlock boundary, page limit ──────
+
+#[test]
+fn test_top_up_rejects_bad_amount_missing_stake_and_late_calls() {
+    let (env, admin, user, token) = setup_test_env();
+    let client = deploy_staking_contract(&env, &admin, &token);
+
+    assert_eq!(client.try_top_up(&user, &1_0000000), Err(Ok(StakingError::NoActiveStake)));
+
+    client.stake(&user, &100_0000000, &1);
+    assert_eq!(client.try_top_up(&user, &0), Err(Ok(StakingError::InvalidAmount)));
+
+    let unlock_time = client.get_stake(&user).unwrap().unlock_time;
+    env.ledger().set_timestamp(unlock_time + 1);
+    assert_eq!(client.try_top_up(&user, &1_0000000), Err(Ok(StakingError::StakeNotUnlocked)));
+    assert_eq!(client.get_stake_amount(&user), 100_0000000);
+}
+
+#[test]
+fn test_stake_unlocks_exactly_at_unlock_time() {
+    let (env, admin, user, token) = setup_test_env();
+    let client = deploy_staking_contract(&env, &admin, &token);
+    client.stake(&user, &100_0000000, &1);
+    let unlock_time = client.get_stake(&user).unwrap().unlock_time;
+
+    env.ledger().set_timestamp(unlock_time - 1);
+    assert_eq!(client.try_unstake(&user), Err(Ok(StakingError::StakeNotUnlocked)));
+    assert_eq!(client.get_stake_amount(&user), 100_0000000);
+
+    env.ledger().set_timestamp(unlock_time);
+    client.unstake(&user);
+    assert_eq!(client.get_stake_amount(&user), 0);
+}
+
+#[test]
+fn test_query_stakers_page_zero_limit_returns_nothing() {
+    let (env, admin, user, token) = setup_test_env();
+    let client = deploy_staking_contract(&env, &admin, &token);
+    client.stake(&user, &100_0000000, &1);
+
+    let page = client.query_stakers_page(&0u32, &0u32);
+    assert_eq!(page.entries.len(), 0);
+    assert_eq!(page.next_cursor, 0);
+    assert_eq!(page.total, 1);
+}
+
 // ── Tests for get_stake_amount ────────────────────────────────────────────────
 
 /// Happy path: staking sets the correct amount readable via get_stake_amount.
