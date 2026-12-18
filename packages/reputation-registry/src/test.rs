@@ -1,12 +1,12 @@
 #![cfg(test)]
 
 use crate::types::{
-    DataKey, ReputationError, ACTIVITY_COMPLETE, ACTIVITY_CONTRIBUTE, ACTIVITY_DEFAULT,
+    Activity, DataKey, ReputationError, ACTIVITY_COMPLETE, ACTIVITY_CONTRIBUTE, ACTIVITY_DEFAULT,
     ACTIVITY_JOIN, TIER_BRONZE, TIER_DIAMOND, TIER_GOLD, TIER_PLATINUM, TIER_SILVER,
 };
 use crate::{ReputationRegistry, ReputationRegistryClient};
 use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::{Address, Env};
+use soroban_sdk::{Address, Env, Vec};
 
 fn setup(env: &Env) -> (ReputationRegistryClient<'_>, Address) {
     env.mock_all_auths();
@@ -371,5 +371,94 @@ fn increment_defaults_changes_only_that_members_default_count() {
         assert_eq!(crate::storage::get_defaults(&env, &other), 0);
         assert_eq!(crate::storage::get_completions(&env, &member), 0);
         assert_eq!(crate::storage::get_score(&env, &member), 0);
+    });
+}
+
+// ── #638 #642 #643 #644: storage entry points ────────────────────
+
+#[test]
+fn get_completions_reads_default_zero_and_incremented_value() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        assert_eq!(crate::storage::get_completions(&env, &member), 0);
+
+        crate::storage::increment_completions(&env, &member);
+        crate::storage::increment_completions(&env, &member);
+        assert_eq!(crate::storage::get_completions(&env, &member), 2);
+
+        // Isolation: reads are scoped to the target member.
+        assert_eq!(crate::storage::get_completions(&env, &other), 0);
+    });
+}
+
+#[test]
+fn add_activity_appends_activity_records_to_member_log() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        env.ledger().with_mut(|li| li.timestamp = 1_700_000_000);
+        crate::storage::add_activity(&env, &member, ACTIVITY_JOIN, 100);
+        env.ledger().with_mut(|li| li.timestamp = 1_700_000_001);
+        crate::storage::add_activity(&env, &member, ACTIVITY_CONTRIBUTE, 50);
+
+        let key = DataKey::MemberLog(member.clone());
+        let log: Vec<Activity> = env.storage().persistent().get(&key).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log.get(0).unwrap().user, member);
+        assert_eq!(log.get(0).unwrap().activity_type, ACTIVITY_JOIN);
+        assert_eq!(log.get(0).unwrap().score_impact, 100);
+        assert_eq!(log.get(0).unwrap().timestamp, 1_700_000_000);
+        assert_eq!(log.get(1).unwrap().activity_type, ACTIVITY_CONTRIBUTE);
+        assert_eq!(log.get(1).unwrap().score_impact, 50);
+        assert_eq!(log.get(1).unwrap().timestamp, 1_700_000_001);
+
+        // Isolation: another member's log is left empty.
+        let other_key = DataKey::MemberLog(other.clone());
+        assert!(env
+            .storage()
+            .persistent()
+            .get::<_, Vec<Activity>>(&other_key)
+            .is_none());
+    });
+}
+
+#[test]
+fn get_last_round_returns_default_zero_and_stored_round() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let circle_id = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        assert_eq!(crate::storage::get_last_round(&env, &member, &circle_id), 0);
+
+        crate::storage::set_last_round(&env, &member, &circle_id, 3);
+        assert_eq!(crate::storage::get_last_round(&env, &member, &circle_id), 3);
+    });
+}
+
+#[test]
+fn set_last_round_overwrites_round_scoped_to_member_and_circle() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other = Address::generate(&env);
+    let circle_id = Address::generate(&env);
+    let other_circle = Address::generate(&env);
+    env.as_contract(&contract_id, || {
+        crate::storage::set_last_round(&env, &member, &circle_id, 5);
+        crate::storage::set_last_round(&env, &member, &circle_id, 7);
+
+        assert_eq!(crate::storage::get_last_round(&env, &member, &circle_id), 7);
+        // Isolation: other member / other circle stay at the default.
+        assert_eq!(crate::storage::get_last_round(&env, &other, &circle_id), 0);
+        assert_eq!(
+            crate::storage::get_last_round(&env, &member, &other_circle),
+            0
+        );
     });
 }
