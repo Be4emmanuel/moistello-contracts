@@ -3092,7 +3092,7 @@ pub fn calculate_health_score(
         .saturating_mul(40)
         .saturating_add(u64::from(completion_rate_bps).saturating_mul(35))
         .saturating_add(u64::from(member_retention_bps).saturating_mul(25));
-    let score = (weighted / (BPS_SCALE as u64 * 100)) as u32;
+    let score = (weighted / u64::from(BPS_SCALE)) as u32;
 
     HealthScoreResult {
         score: score.min(100),
