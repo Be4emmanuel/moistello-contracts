@@ -544,3 +544,95 @@ mod fold_hash_words_tests {
     }
 }
 
+#[cfg(test)]
+mod random_in_range_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Events as _};
+    use soroban_sdk::{contract, Env};
+
+    #[contract]
+    struct RangeTestContract;
+
+    fn setup() -> (Env, Address, Address) {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let owner = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            init_vrf(&env, None, &owner).unwrap();
+        });
+        (env, contract_id, owner)
+    }
+
+    // ── random_in_range coverage (#647) ────────────────────────────────────
+
+    #[test]
+    fn test_random_in_range_zero_max_returns_zero() {
+        let (env, contract_id, _owner) = setup();
+        env.as_contract(&contract_id, || {
+            assert_eq!(random_in_range(&env, 0, 1), Ok(0));
+        });
+    }
+
+    #[test]
+    fn test_random_in_range_within_bounds_and_updates_storage() {
+        let (env, contract_id, _owner) = setup();
+        let max = 10u32;
+
+        env.as_contract(&contract_id, || {
+            let val = random_in_range(&env, max, 1).unwrap();
+            assert!(val < max, "value must be in [0, max)");
+
+            // evaluate_vrf advances the nonce and counter.
+            let nonce: u32 = env
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("vrf_nonce"))
+                .unwrap();
+            assert_eq!(nonce, 1);
+            let counter: u32 = env
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("vrf_ctr"))
+                .unwrap();
+            assert_eq!(counter, 1);
+        });
+
+        // evaluate_vrf publishes VrfEvaluated + VrfFulfilled.
+        assert_eq!(
+            env.events().all().filter_by_contract(&contract_id).events().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_random_in_range_replay_nonce_fails() {
+        let (env, contract_id, _owner) = setup();
+        env.as_contract(&contract_id, || {
+            random_in_range(&env, 100, 5).unwrap();
+            assert_eq!(random_in_range(&env, 100, 5), Err(VrfError::Replay));
+            assert_eq!(random_in_range(&env, 100, 4), Err(VrfError::Replay));
+            // Strictly increasing nonce succeeds.
+            assert!(random_in_range(&env, 100, 6).is_ok());
+        });
+    }
+
+    #[test]
+    fn test_random_in_range_not_initialized_fails() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        env.as_contract(&contract_id, || {
+            assert_eq!(random_in_range(&env, 10, 1), Err(VrfError::NotInitialized));
+        });
+    }
+
+    #[test]
+    fn test_random_in_range_max_one_always_zero() {
+        let (env, contract_id, _owner) = setup();
+        env.as_contract(&contract_id, || {
+            for nonce in 1..5u32 {
+                assert_eq!(random_in_range(&env, 1, nonce), Ok(0));
+            }
+        });
+    }
+}
+

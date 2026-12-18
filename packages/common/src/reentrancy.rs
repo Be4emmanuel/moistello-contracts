@@ -146,4 +146,115 @@ mod tests {
                 ReentrancyGuard::new(&env).expect("lock should auto-expire after ledger advance");
         });
     }
+
+    // ── leave() coverage (#653) ─────────────────────────────────────────────
+
+    #[test]
+    fn test_leave_releases_lock_in_storage() {
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            let mut guard = ReentrancyGuard::new(&env).expect("initial acquire should succeed");
+            let locked: bool = env
+                .storage()
+                .temporary()
+                .get(&REENTRANCY_KEY)
+                .unwrap_or(false);
+            assert!(locked, "lock must be set while guard is held");
+
+            guard.leave();
+            let locked: bool = env
+                .storage()
+                .temporary()
+                .get(&REENTRANCY_KEY)
+                .unwrap_or(false);
+            assert!(!locked, "leave() must clear the reentrancy lock");
+
+            // Explicit leave must allow immediate re-acquire.
+            let _guard2 =
+                ReentrancyGuard::new(&env).expect("re-acquire after leave() should succeed");
+        });
+    }
+
+    #[test]
+    fn test_leave_is_idempotent() {
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            let mut guard = ReentrancyGuard::new(&env).expect("initial acquire should succeed");
+            guard.leave();
+            guard.leave();
+            let locked: bool = env
+                .storage()
+                .temporary()
+                .get(&REENTRANCY_KEY)
+                .unwrap_or(false);
+            assert!(!locked);
+        });
+    }
+
+    // ── with_reentrancy_guard coverage (#654) ───────────────────────────────
+
+    #[test]
+    fn test_with_reentrancy_guard_success_runs_closure() {
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            let result: Result<u32, ReentrancyError> = with_reentrancy_guard(&env, || {
+                let locked: bool = env
+                    .storage()
+                    .temporary()
+                    .get(&REENTRANCY_KEY)
+                    .unwrap_or(false);
+                assert!(locked, "lock must be held while closure runs");
+                Ok(42)
+            });
+            assert_eq!(result, Ok(42));
+
+            let locked: bool = env
+                .storage()
+                .temporary()
+                .get(&REENTRANCY_KEY)
+                .unwrap_or(false);
+            assert!(!locked, "lock must be released after with_reentrancy_guard returns");
+        });
+    }
+
+    #[test]
+    fn test_with_reentrancy_guard_nested_call_fails() {
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            let outer: Result<(), ReentrancyError> = with_reentrancy_guard(&env, || {
+                let nested: Result<(), ReentrancyError> = with_reentrancy_guard(&env, || Ok(()));
+                assert!(matches!(nested, Err(ReentrancyError::ReentrantCall)));
+                Ok(())
+            });
+            assert_eq!(outer, Ok(()));
+        });
+    }
+
+    #[test]
+    fn test_with_reentrancy_guard_propagates_closure_error() {
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            let result: Result<(), ReentrancyError> =
+                with_reentrancy_guard(&env, || Err(ReentrancyError::ReentrantCall));
+            assert_eq!(result, Err(ReentrancyError::ReentrantCall));
+
+            // Lock must still be released even when the closure errors.
+            let locked: bool = env
+                .storage()
+                .temporary()
+                .get(&REENTRANCY_KEY)
+                .unwrap_or(false);
+            assert!(!locked);
+        });
+    }
 }
