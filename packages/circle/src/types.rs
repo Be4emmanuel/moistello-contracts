@@ -296,17 +296,39 @@ pub enum CircleError {
     AlreadyInitialized = 68,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct ErrorContext {
+    pub details: String,
+    pub request_id: u64,
+}
+
 impl CircleError {
     /// Converts this error into a caller-facing `ErrorEnvelope` using the
-    /// variant's numeric code and message. `details` and `request_id` are
-    /// passed to `ErrorEnvelope::new` as given.
-    pub fn to_envelope(
-        &self,
-        env: &soroban_sdk::Env,
-        details: &str,
-        request_id: u64,
-    ) -> ErrorEnvelope {
-        let (code, msg) = match self {
+    /// variant's numeric code and message.
+    pub fn to_envelope(&self, env: &soroban_sdk::Env, ctx: ErrorContext) -> ErrorEnvelope {
+        let (code, msg) = self.code_and_message();
+        ErrorEnvelope {
+            code,
+            message: String::from_str(env, msg),
+            details: ctx.details,
+            request_id: ctx.request_id,
+        }
+    }
+
+    fn code_and_message(&self) -> (u32, &'static str) {
+        if let Some(res) = self.core_code_and_message() {
+            return res;
+        }
+        if let Some(res) = self.extended_code_and_message() {
+            return res;
+        }
+        self.auction_and_round_code_and_message()
+            .unwrap_or((0, "Unknown error"))
+    }
+
+    fn core_code_and_message(&self) -> Option<(u32, &'static str)> {
+        let res = match self {
             CircleError::NotInitialized => (1, "Circle not initialized"),
             CircleError::NotActive => (2, "Circle not active"),
             CircleError::CircleFull => (3, "Circle is full"),
@@ -328,6 +350,13 @@ impl CircleError {
             CircleError::PayoutAlreadyExecuted => (19, "Payout already executed"),
             CircleError::InvalidPayoutType => (20, "Invalid payout type"),
             CircleError::InvalidRound => (21, "Invalid round"),
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    fn extended_code_and_message(&self) -> Option<(u32, &'static str)> {
+        let res = match self {
             CircleError::ContributionMismatch => (22, "Contribution mismatch"),
             CircleError::CircleNotFull => (23, "Circle not full"),
             CircleError::NotEnoughVotes => (24, "Not enough votes"),
@@ -349,6 +378,13 @@ impl CircleError {
             CircleError::WithdrawalCapExceeded => (40, "Withdrawal cap exceeded"),
             CircleError::DailyWithdrawalLimitExceeded => (41, "Daily withdrawal limit exceeded"),
             CircleError::CircleDurationTooShort => (42, "Circle duration too short"),
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    fn auction_and_round_code_and_message(&self) -> Option<(u32, &'static str)> {
+        let res = match self {
             CircleError::PayoutAlreadyScheduled => (59, "Payout already scheduled"),
             CircleError::DutchAuctionNotConfigured => (60, "Dutch auction not configured"),
             CircleError::DutchAuctionExpired => (61, "Dutch auction expired"),
@@ -359,8 +395,9 @@ impl CircleError {
             CircleError::ReentrantCall => (66, "Reentrant call rejected"),
             CircleError::AlreadyStruck => (67, "Member already struck"),
             CircleError::AlreadyInitialized => (68, "Circle already initialized"),
+            _ => return None,
         };
-        ErrorEnvelope::new(env, code, msg, details, request_id)
+        Some(res)
     }
 
     /// Maps a numeric error code back to its variant. Returns `None` for an

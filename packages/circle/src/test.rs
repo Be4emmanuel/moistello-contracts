@@ -1496,13 +1496,52 @@ mod tests {
         ];
         for code in all_codes {
             let err = CircleError::from_code(code).expect("valid code mapping");
-            let env_result = err.to_envelope(&env, "Test details", 42u64);
+            let ctx = crate::types::ErrorContext {
+                details: String::from_str(&env, "Test details"),
+                request_id: 42u64,
+            };
+            let env_result = err.to_envelope(&env, ctx);
             assert_eq!(env_result.code, code);
             assert_eq!(env_result.request_id, 42u64);
             assert_eq!(env_result.details, String::from_str(&env, "Test details"));
             assert!(env_result.message.len() > 0);
         }
         assert_eq!(CircleError::from_code(999u32), None);
+    }
+
+    #[test]
+    fn test_to_envelope_split_paths() {
+        let env = Env::default();
+
+        let core_ctx = crate::types::ErrorContext {
+            details: String::from_str(&env, "core"),
+            request_id: 1,
+        };
+        let core_env = CircleError::NotInitialized.to_envelope(&env, core_ctx);
+        assert_eq!(core_env.code, 1);
+        assert_eq!(core_env.message, String::from_str(&env, "Circle not initialized"));
+        assert_eq!(core_env.details, String::from_str(&env, "core"));
+        assert_eq!(core_env.request_id, 1);
+
+        let ext_ctx = crate::types::ErrorContext {
+            details: String::from_str(&env, "ext"),
+            request_id: 2,
+        };
+        let ext_env = CircleError::ContributionMismatch.to_envelope(&env, ext_ctx);
+        assert_eq!(ext_env.code, 22);
+        assert_eq!(ext_env.message, String::from_str(&env, "Contribution mismatch"));
+        assert_eq!(ext_env.details, String::from_str(&env, "ext"));
+        assert_eq!(ext_env.request_id, 2);
+
+        let auc_ctx = crate::types::ErrorContext {
+            details: String::from_str(&env, "auction"),
+            request_id: 3,
+        };
+        let auc_env = CircleError::AlreadyInitialized.to_envelope(&env, auc_ctx);
+        assert_eq!(auc_env.code, 68);
+        assert_eq!(auc_env.message, String::from_str(&env, "Circle already initialized"));
+        assert_eq!(auc_env.details, String::from_str(&env, "auction"));
+        assert_eq!(auc_env.request_id, 3);
     }
 
     #[test]
