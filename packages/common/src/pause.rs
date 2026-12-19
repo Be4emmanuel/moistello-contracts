@@ -23,6 +23,10 @@ pub struct Unpaused {
 }
 
 
+/// Returns `true` if the contract is currently paused, or `false` otherwise.
+///
+/// Read-only; no authorization required. Reads the `paused` boolean flag from instance storage
+/// (defaulting to `false` if unset).
 pub fn is_paused(env: &Env) -> bool {
     env.storage()
         .instance()
@@ -30,7 +34,10 @@ pub fn is_paused(env: &Env) -> bool {
         .unwrap_or(false)
 }
 
-
+/// Pauses the contract, blocking entry points guarded by [`when_not_paused`].
+///
+/// Requires `admin` authorization. Sets the `paused` flag in instance storage and publishes a
+/// [`Paused`] event. Idempotent: calling when already paused succeeds without emitting another event.
 pub fn pause(env: &Env, admin: &Address) -> Result<(), PauseError> {
     admin.require_auth();
     if is_paused(env) {
@@ -43,7 +50,10 @@ pub fn pause(env: &Env, admin: &Address) -> Result<(), PauseError> {
     Ok(())
 }
 
-
+/// Unpauses the contract, allowing guarded entry points to execute again.
+///
+/// Requires `admin` authorization. Clears the `paused` flag in instance storage and publishes an
+/// [`Unpaused`] event. Idempotent: calling when already live succeeds without emitting another event.
 pub fn unpause(env: &Env, admin: &Address) -> Result<(), PauseError> {
     admin.require_auth();
     if !is_paused(env) {
@@ -56,7 +66,10 @@ pub fn unpause(env: &Env, admin: &Address) -> Result<(), PauseError> {
     Ok(())
 }
 
-
+/// Guard helper that succeeds with `Ok(())` when the contract is active or returns
+/// `Err(PauseError::ContractPaused)` when paused.
+///
+/// Read-only; no authorization required. Reads the `paused` flag from instance storage.
 pub fn when_not_paused(env: &Env) -> Result<(), PauseError> {
     if is_paused(env) {
         Err(PauseError::ContractPaused)
