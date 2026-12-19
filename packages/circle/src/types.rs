@@ -297,6 +297,9 @@ pub enum CircleError {
 }
 
 impl CircleError {
+    /// Converts this error into a caller-facing `ErrorEnvelope` using the
+    /// variant's numeric code and message. `details` and `request_id` are
+    /// passed to `ErrorEnvelope::new` as given.
     pub fn to_envelope(
         &self,
         env: &soroban_sdk::Env,
@@ -360,6 +363,8 @@ impl CircleError {
         ErrorEnvelope::new(env, code, msg, details, request_id)
     }
 
+    /// Maps a numeric error code back to its variant. Returns `None` for an
+    /// unknown code.
     pub fn from_code(code: u32) -> Option<Self> {
         match code {
             1 => Some(CircleError::NotInitialized),

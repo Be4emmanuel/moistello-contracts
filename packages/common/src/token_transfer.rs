@@ -166,6 +166,7 @@ mod tests {
 
     #[test]
     fn test_transfer_from_contract_success_and_error_paths() {
+    fn test_transfer_to_contract_success_and_error_paths() {
         let env = Env::default();
         env.mock_all_auths();
         let contract_id = env.register(TokenTransferTestContract, ());
@@ -187,11 +188,28 @@ mod tests {
             );
             assert_eq!(
                 transfer_from_contract(&env, &token.address(), &recipient, &120),
+        let sender = Address::generate(&env);
+
+        client.mint(&sender, &400);
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &0),
+                Err(TokenTransferError::TransferFailed)
+            );
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &500),
+                Err(TokenTransferError::InsufficientBalance)
+            );
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &150),
                 Ok(())
             );
         });
 
         assert_eq!(client.balance(&contract_id), 180);
         assert_eq!(client.balance(&recipient), 120);
+        assert_eq!(client.balance(&sender), 250);
+        assert_eq!(client.balance(&contract_id), 150);
     }
 }
