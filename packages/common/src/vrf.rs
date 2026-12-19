@@ -680,5 +680,50 @@ mod random_in_range_tests {
             let _ = verify_vrf(&env, 1, output, 1, &bad_sig);
         });
     }
+
+    // ── shuffle_positions coverage (#646) ──────────────────────────────────
+
+    #[test]
+    fn test_shuffle_positions_returns_bounded_indices_and_advances_state() {
+        let (env, contract_id, _owner) = setup();
+        let n = 5u32;
+
+        env.as_contract(&contract_id, || {
+            let positions = shuffle_positions(&env, n, 1).unwrap();
+            assert_eq!(positions.len(), n);
+            for idx in 0..n {
+                assert!(positions.get(idx).unwrap() < n);
+            }
+            let counter: u32 = env
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("vrf_ctr"))
+                .unwrap();
+            assert_eq!(counter, n);
+        });
+
+        assert_eq!(
+            env.events().all().filter_by_contract(&contract_id).events().len(),
+            (n * 2) as usize
+        );
+    }
+
+    #[test]
+    fn test_shuffle_positions_rejects_uninitialized_replay_and_overflow() {
+        let env_uninit = Env::default();
+        let uninit_id = env_uninit.register(RangeTestContract, ());
+        env_uninit.as_contract(&uninit_id, || {
+            assert_eq!(shuffle_positions(&env_uninit, 3, 1), Err(VrfError::NotInitialized));
+        });
+
+        let (env, contract_id, _owner) = setup();
+        env.as_contract(&contract_id, || {
+            assert!(shuffle_positions(&env, 3, 10).is_ok());
+            // Reusing overlapping/older base_nonce must fail with Replay.
+            assert_eq!(shuffle_positions(&env, 3, 10), Err(VrfError::Replay));
+            // Nonce addition overflow must fail with Overflow.
+            assert_eq!(shuffle_positions(&env, 3, u32::MAX), Err(VrfError::Overflow));
+        });
+    }
 }
 
