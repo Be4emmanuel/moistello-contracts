@@ -136,4 +136,27 @@ mod tests {
         assert_eq!(client.balance(&from), 300);
         assert_eq!(client.balance(&to), 200);
     }
+
+    #[test]
+    fn test_safe_transfer_full_balance_and_overdraft_leaves_balances_unchanged() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(admin);
+        let client = StellarAssetClient::new(&env, &token.address());
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+
+        client.mint(&from, &250);
+        assert_eq!(
+            safe_transfer(&env, &token.address(), &from, &to, &251),
+            Err(TokenTransferError::InsufficientBalance)
+        );
+        assert_eq!(client.balance(&from), 250);
+        assert_eq!(client.balance(&to), 0);
+
+        assert_eq!(safe_transfer(&env, &token.address(), &from, &to, &250), Ok(()));
+        assert_eq!(client.balance(&from), 0);
+        assert_eq!(client.balance(&to), 250);
+    }
 }
