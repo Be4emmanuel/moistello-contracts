@@ -10,6 +10,10 @@ use soroban_sdk::{symbol_short, token, Address, Env, Vec};
 
 use crate::types::*;
 use common::pause;
+use common::ttl;
+
+/// Maximum number of deposit or withdrawal entries retained in persistent history vectors.
+pub const MAX_HISTORY_ENTRIES: u32 = 100;
 
 fn load_admin(env: &Env) -> Result<Address, TreasuryError> {
     env.storage()
@@ -66,9 +70,12 @@ pub fn init(env: &Env, admin: &Address, token: &Address) -> Result<(), TreasuryE
     env.storage()
         .persistent()
         .set(&DataKey::Deposits, &Vec::<Deposit>::new(env));
+    ttl::extend_persistent(env, &DataKey::Deposits);
     env.storage()
         .persistent()
         .set(&DataKey::Withdrawals, &Vec::<Withdrawal>::new(env));
+    ttl::extend_persistent(env, &DataKey::Withdrawals);
+    ttl::extend_instance(env);
     Ok(())
 }
 
@@ -105,6 +112,9 @@ pub fn deposit(
         .persistent()
         .get(&DataKey::Deposits)
         .unwrap_or_else(|| Vec::new(env));
+    while deps.len() >= MAX_HISTORY_ENTRIES {
+        deps.pop_front();
+    }
     deps.push_back(Deposit {
         from: from.clone(),
         amount,
@@ -112,6 +122,8 @@ pub fn deposit(
         timestamp: env.ledger().timestamp(),
     });
     env.storage().persistent().set(&DataKey::Deposits, &deps);
+    ttl::extend_persistent(env, &DataKey::Deposits);
+    ttl::extend_instance(env);
 
     env.events().publish(
         (treasury, symbol_short!("deposit")),
@@ -155,6 +167,9 @@ pub fn withdraw(
         .persistent()
         .get(&DataKey::Withdrawals)
         .unwrap_or_else(|| Vec::new(env));
+    while wds.len() >= MAX_HISTORY_ENTRIES {
+        wds.pop_front();
+    }
     wds.push_back(Withdrawal {
         admin: admin.clone(),
         to: to.clone(),
@@ -162,6 +177,8 @@ pub fn withdraw(
         timestamp: env.ledger().timestamp(),
     });
     env.storage().persistent().set(&DataKey::Withdrawals, &wds);
+    ttl::extend_persistent(env, &DataKey::Withdrawals);
+    ttl::extend_instance(env);
 
     env.events().publish(
         (treasury, symbol_short!("withdraw")),
@@ -253,7 +270,7 @@ pub fn unpause(env: &Env, a: &Address) -> Result<(), TreasuryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
     use soroban_sdk::{contract, token::StellarAssetClient, Env};
 
     #[contract]
@@ -420,6 +437,45 @@ mod tests {
         let circle = funded_circle(&fx, 10);
         fx.env.as_contract(&fx.treasury, || {
             deposit(&fx.env, &circle, 10, &circle).expect("deposits work again after unpause");
+        });
+    }
+
+    #[test]
+    fn deposits_persist_after_ledger_advance_via_ttl_extension() {
+        let fx = setup();
+        let circle = funded_circle(&fx, 500);
+        fx.env.as_contract(&fx.treasury, || {
+            deposit(&fx.env, &circle, 150, &circle).expect("deposit must succeed");
+        });
+
+        // Advance past default short TTL while staying within the extended persistent TTL window.
+        fx.env.ledger().with_mut(|li| {
+            li.sequence_number += ttl::LEDGERS_PER_DAY * 10;
+        });
+
+        fx.env.as_contract(&fx.treasury, || {
+            let deposits = get_deposits(&fx.env);
+            assert_eq!(deposits.len(), 1);
+            assert_eq!(deposits.get(0).unwrap().amount, 150);
+        });
+    }
+
+    #[test]
+    fn deposit_history_is_bounded() {
+        let fx = setup();
+        let total_entries = MAX_HISTORY_ENTRIES + 5;
+        let circle = funded_circle(&fx, i128::from(total_entries) * 10);
+
+        for _ in 0..total_entries {
+            fx.env.as_contract(&fx.treasury, || {
+                deposit(&fx.env, &circle, 10, &circle).expect("bounded deposit succeeds");
+            });
+        }
+
+        fx.env.as_contract(&fx.treasury, || {
+            let deposits = get_deposits(&fx.env);
+            assert_eq!(deposits.len(), MAX_HISTORY_ENTRIES);
+            assert_eq!(get_balance(&fx.env), i128::from(total_entries) * 10);
         });
     }
 }

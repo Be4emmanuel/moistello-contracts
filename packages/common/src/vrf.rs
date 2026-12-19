@@ -634,5 +634,96 @@ mod random_in_range_tests {
             }
         });
     }
+
+    // ── verify_vrf coverage (#645) ─────────────────────────────────────────
+
+    #[test]
+    fn test_verify_vrf_returns_false_when_uninitialized() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&contract_id, || {
+            assert!(!verify_vrf(&env, 1, 0, 1, &sig));
+        });
+    }
+
+    #[test]
+    fn test_verify_vrf_returns_false_on_mismatched_output_or_counter() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let owner = Address::generate(&env);
+        let admin_pk = BytesN::from_array(&env, &[7u8; 32]);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        env.as_contract(&contract_id, || {
+            init_vrf(&env, Some(admin_pk), &owner).unwrap();
+            let output = evaluate_vrf(&env, 1).unwrap();
+            // Wrong claimed output must fail verification without panicking.
+            assert!(!verify_vrf(&env, 1, output.wrapping_add(1), 1, &sig));
+            // Wrong counter must also fail verification without panicking.
+            assert!(!verify_vrf(&env, 1, output, 99, &sig));
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_verify_vrf_rejects_invalid_ed25519_signature_for_matching_output() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let owner = Address::generate(&env);
+        let admin_pk = BytesN::from_array(&env, &[7u8; 32]);
+        let bad_sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        env.as_contract(&contract_id, || {
+            init_vrf(&env, Some(admin_pk), &owner).unwrap();
+            let output = evaluate_vrf(&env, 1).unwrap();
+            let _ = verify_vrf(&env, 1, output, 1, &bad_sig);
+        });
+    }
+
+    // ── shuffle_positions coverage (#646) ──────────────────────────────────
+
+    #[test]
+    fn test_shuffle_positions_returns_bounded_indices_and_advances_state() {
+        let (env, contract_id, _owner) = setup();
+        let n = 5u32;
+
+        env.as_contract(&contract_id, || {
+            let positions = shuffle_positions(&env, n, 1).unwrap();
+            assert_eq!(positions.len(), n);
+            for idx in 0..n {
+                assert!(positions.get(idx).unwrap() < n);
+            }
+            let counter: u32 = env
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("vrf_ctr"))
+                .unwrap();
+            assert_eq!(counter, n);
+        });
+
+        assert_eq!(
+            env.events().all().filter_by_contract(&contract_id).events().len(),
+            (n * 2) as usize
+        );
+    }
+
+    #[test]
+    fn test_shuffle_positions_rejects_uninitialized_replay_and_overflow() {
+        let env_uninit = Env::default();
+        let uninit_id = env_uninit.register(RangeTestContract, ());
+        env_uninit.as_contract(&uninit_id, || {
+            assert_eq!(shuffle_positions(&env_uninit, 3, 1), Err(VrfError::NotInitialized));
+        });
+
+        let (env, contract_id, _owner) = setup();
+        env.as_contract(&contract_id, || {
+            assert!(shuffle_positions(&env, 3, 10).is_ok());
+            // Reusing overlapping/older base_nonce must fail with Replay.
+            assert_eq!(shuffle_positions(&env, 3, 10), Err(VrfError::Replay));
+            // Nonce addition overflow must fail with Overflow.
+            assert_eq!(shuffle_positions(&env, 3, u32::MAX), Err(VrfError::Overflow));
+        });
+    }
 }
 

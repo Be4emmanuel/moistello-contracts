@@ -6,6 +6,9 @@ const ACTIVITY_PAGE_SIZE: u32 = 50;
 
 pub fn init(env: &Env, admin: &Address) -> Result<(), ReputationError> {
     admin.require_auth();
+    if env.storage().instance().has(&DataKey::Admin) {
+        return Err(ReputationError::AlreadyInitialized);
+    }
     env.storage().instance().set(&DataKey::Admin, admin);
     ttl::extend_instance(env);
     Ok(())
@@ -163,10 +166,16 @@ pub fn get_score(env: &Env, u: &Address) -> Result<MoiScore, ReputationError> {
     }))
 }
 
-pub fn get_history(env: &Env, user: &Address, page: u32, page_size: u32) -> Vec<Activity> {
+pub fn get_history(
+    env: &Env,
+    user: &Address,
+    page: u32,
+    page_size: u32,
+) -> Result<Vec<Activity>, ReputationError> {
+    pause::when_not_paused(env).map_err(|_| ReputationError::ContractPaused)?;
     let mut out = Vec::new(env);
     if page_size == 0 {
-        return out;
+        return Ok(out);
     }
     ttl::extend_instance(env);
     let count_key = DataKey::UserActivityCount(user.clone());
@@ -174,7 +183,7 @@ pub fn get_history(env: &Env, user: &Address, page: u32, page_size: u32) -> Vec<
     ttl::extend_persistent(env, &count_key);
     let start = page.saturating_mul(page_size);
     if start >= total {
-        return out;
+        return Ok(out);
     }
     let end = start.saturating_add(page_size).min(total);
     let mut current_page_idx = u32::MAX;
@@ -194,7 +203,7 @@ pub fn get_history(env: &Env, user: &Address, page: u32, page_size: u32) -> Vec<
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn pause(env: &Env, a: &Address) -> Result<(), ReputationError> {

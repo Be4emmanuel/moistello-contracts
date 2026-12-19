@@ -838,6 +838,9 @@ fn record_round_fee(
     Ok(())
 }
 
+/// Pays out round `round` to its scheduled recipient.
+/// Callable by the organizer or the admin. Fails with `ContractPaused`
+/// when paused and `Unauthorized` for any other caller.
 pub fn trigger_payout(env: &Env, caller: &Address, round: u32) -> Result<(), CircleError> {
     pause::when_not_paused(env).map_err(|_| CircleError::ContractPaused)?;
     let _guard = ReentrancyGuard::new(env).map_err(|_| CircleError::ReentrantCall)?;
@@ -1383,6 +1386,40 @@ pub fn refund_losing_bids(
     Ok(remaining)
 }
 
+/// Checks the Dutch auction parameters: `start_bips` at most 10000, `floor_bips`
+/// not above `start_bips`, and non-zero decay and expiry.
+fn validate_dutch_config(
+    start_bips: u32,
+    floor_bips: u32,
+    decay_bips_per_ledger: u32,
+    expiry_ledgers: u32,
+) -> Result<(), CircleError> {
+    if start_bips > 10000
+        || floor_bips > start_bips
+        || decay_bips_per_ledger == 0
+        || expiry_ledgers == 0
+    {
+        return Err(CircleError::InvalidDutchConfig);
+    }
+    Ok(())
+}
+
+/// Fails with `AlreadyBidded` if any bid has been recorded for `round`.
+fn ensure_no_bids_in_round(env: &Env, round: u32) -> Result<(), CircleError> {
+    let bids: Vec<AuctionBid> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Bids)
+        .unwrap_or_else(|| Vec::new(env));
+    for i in 0..bids.len() {
+        let b = bids.get(i).ok_or(CircleError::VecAccessError)?;
+        if b.round == round {
+            return Err(CircleError::AlreadyBidded);
+        }
+    }
+    Ok(())
+}
+
 /// Configures round `round`'s auction to clear via Dutch (decaying-price)
 /// mode instead of the default English (highest-bid) mode. Organizer-only.
 /// The price (`discount_bips`) starts at `start_bips` and decays linearly by
@@ -1416,24 +1453,8 @@ pub fn init_dutch_auction(
     if round != circle.current_round {
         return Err(CircleError::RoundNotCurrent);
     }
-    if start_bips > 10000
-        || floor_bips > start_bips
-        || decay_bips_per_ledger == 0
-        || expiry_ledgers == 0
-    {
-        return Err(CircleError::InvalidDutchConfig);
-    }
-    let bids: Vec<AuctionBid> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::Bids)
-        .unwrap_or_else(|| Vec::new(env));
-    for i in 0..bids.len() {
-        let b = bids.get(i).ok_or(CircleError::VecAccessError)?;
-        if b.round == round {
-            return Err(CircleError::AlreadyBidded);
-        }
-    }
+    validate_dutch_config(start_bips, floor_bips, decay_bips_per_ledger, expiry_ledgers)?;
+    ensure_no_bids_in_round(env, round)?;
     env.storage().persistent().set(
         &DataKey::DutchAuction(round),
         &DutchAuctionConfig {
@@ -1873,6 +1894,8 @@ pub fn cancel_circle(env: &Env, caller: &Address) -> Result<(), CircleError> {
     Ok(())
 }
 
+/// Cancels the circle. Delegates to `cancel_circle`; see it for
+/// authorization and refund behaviour.
 pub fn cancel(env: &Env, caller: &Address) -> Result<(), CircleError> {
     cancel_circle(env, caller)
 }
@@ -1950,6 +1973,8 @@ pub fn raise_dispute(
     Ok(())
 }
 
+/// Raises a dispute from `member` with `evidence_hash`. Delegates to
+/// `raise_dispute`; see it for the checks applied.
 pub fn dispute(env: &Env, member: &Address, evidence_hash: &BytesN<32>) -> Result<(), CircleError> {
     raise_dispute(env, member, evidence_hash)
 }
@@ -2137,6 +2162,8 @@ pub fn get_status(env: &Env) -> Circle {
         })
 }
 
+/// Returns the most recent dispute resolution record, or `None` if no
+/// dispute has been resolved.
 pub fn get_dispute_resolution(env: &Env) -> Option<DisputeResolutionRecord> {
     env.storage().persistent().get(&DataKey::DisputeResolution)
 }
@@ -2360,6 +2387,8 @@ pub fn batch_invite(
     }
     Ok(())
 }
+/// Pays `amounts[i]` to `recipients[i]` for `round` in one call.
+/// Blocked while the contract is paused and guarded against reentrancy.
 pub fn batch_payout(
     env: &Env,
     caller: &Address,
@@ -2495,6 +2524,9 @@ pub fn batch_payout(
     env.storage().persistent().set(&DataKey::Members, &members);
     Ok(())
 }
+/// Registers `referrer` as the referrer of `referred`, with a bonus of
+/// `bonus_pct` basis points. The referrer must authorize. Self-referral and
+/// a bonus above 10000 bps are rejected.
 pub fn register_referral(
     env: &Env,
     referrer: &Address,
@@ -2539,6 +2571,8 @@ pub fn register_referral(
     );
     Ok(())
 }
+/// Transfers the referral bonus owed to `referrer` from the circle balance.
+/// The referrer must authorize. Guarded against reentrancy.
 pub fn claim_referral_bonus(env: &Env, referrer: &Address) -> Result<(), CircleError> {
     pause::when_not_paused(env).map_err(|_| CircleError::ContractPaused)?;
     // #323: this path performs a token `transfer`, so it takes the same guard
@@ -2565,6 +2599,8 @@ pub fn claim_referral_bonus(env: &Env, referrer: &Address) -> Result<(), CircleE
     token_client.transfer(&env.current_contract_address(), referrer, &contract_balance);
     Ok(())
 }
+/// Records that `member` contributed in `round`, extending or starting their
+/// streak. Performs no authorization check; callers must do so.
 pub fn update_streak_internal(env: &Env, member: &Address, round: u32) -> Result<(), CircleError> {
     let mut streaks: Vec<Streak> = env
         .storage()
@@ -2609,12 +2645,16 @@ pub fn update_streak_internal(env: &Env, member: &Address, round: u32) -> Result
     Ok(())
 }
 
+/// Records a contribution by `member` in `round`. The member must authorize,
+/// and the call is blocked while the contract is paused.
 pub fn update_streak(env: &Env, member: &Address, round: u32) -> Result<(), CircleError> {
     pause::when_not_paused(env).map_err(|_| CircleError::ContractPaused)?;
     member.require_auth();
     update_streak_internal(env, member, round)
 }
 
+/// Transfers the streak bonus owed to `member`. The member must authorize.
+/// Guarded against reentrancy.
 pub fn claim_streak_bonus(env: &Env, member: &Address) -> Result<(), CircleError> {
     pause::when_not_paused(env).map_err(|_| CircleError::ContractPaused)?;
     // #323: this path performs a token `transfer`, so it takes the same guard
@@ -2639,18 +2679,22 @@ pub fn claim_streak_bonus(env: &Env, member: &Address) -> Result<(), CircleError
     token_client.transfer(&env.current_contract_address(), member, &contract_balance);
     Ok(())
 }
+/// Returns all referral records. Empty if none exist.
 pub fn get_referrals(env: &Env) -> Vec<Referral> {
     env.storage()
         .persistent()
         .get(&DataKey::Referrals)
         .unwrap_or_else(|| Vec::new(env))
 }
+/// Returns the streak records for all members. Empty if none exist.
 pub fn get_streaks(env: &Env) -> Vec<Streak> {
     env.storage()
         .persistent()
         .get(&DataKey::Streaks)
         .unwrap_or_else(|| Vec::new(env))
 }
+/// Returns the streak record for `member`, or a zeroed record for `member`
+/// if none exists.
 pub fn get_member_streak(env: &Env, member: &Address) -> Streak {
     let streaks: Vec<Streak> = env
         .storage()
@@ -2932,6 +2976,7 @@ pub fn set_fee_bps(env: &Env, admin: &Address, fee_bps: u32) -> Result<(), Circl
 /// # Panics
 /// Never panics. All errors are returned as typed CircleError variants.
 // Closes #202: set_allowlist correctly writes to DataKey::Allowlist
+/// Replaces the allowlist. Admin only; blocked while paused.
 pub fn set_allowlist(
     env: &Env,
     admin: &Address,
@@ -2987,6 +3032,7 @@ pub fn set_oracle(env: &Env, admin: &Address, oracle: &Address) -> Result<(), Ci
     Ok(())
 }
 
+/// Sets the fallback oracle address. Admin only; blocked while paused.
 pub fn set_fallback_oracle(
     env: &Env,
     admin: &Address,
@@ -3011,6 +3057,7 @@ pub fn get_oracle(env: &Env) -> Option<Address> {
     oracle::get_primary_oracle(env)
 }
 
+/// Returns the configured fallback oracle, or `None` if unset.
 pub fn get_fallback_oracle(env: &Env) -> Option<Address> {
     oracle::get_fallback_oracle(env)
 }
@@ -3216,6 +3263,7 @@ pub fn schedule_payout(env: &Env, caller: &Address, round: u32) -> Result<(), Ci
     Ok(())
 }
 
+/// Returns whether a payout is scheduled for `round`. `false` if none.
 pub fn is_payout_scheduled(env: &Env, round: u32) -> bool {
     env.storage()
         .persistent()
