@@ -634,5 +634,51 @@ mod random_in_range_tests {
             }
         });
     }
+
+    // ── verify_vrf coverage (#645) ─────────────────────────────────────────
+
+    #[test]
+    fn test_verify_vrf_returns_false_when_uninitialized() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&contract_id, || {
+            assert!(!verify_vrf(&env, 1, 0, 1, &sig));
+        });
+    }
+
+    #[test]
+    fn test_verify_vrf_returns_false_on_mismatched_output_or_counter() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let owner = Address::generate(&env);
+        let admin_pk = BytesN::from_array(&env, &[7u8; 32]);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        env.as_contract(&contract_id, || {
+            init_vrf(&env, Some(admin_pk), &owner).unwrap();
+            let output = evaluate_vrf(&env, 1).unwrap();
+            // Wrong claimed output must fail verification without panicking.
+            assert!(!verify_vrf(&env, 1, output.wrapping_add(1), 1, &sig));
+            // Wrong counter must also fail verification without panicking.
+            assert!(!verify_vrf(&env, 1, output, 99, &sig));
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_verify_vrf_rejects_invalid_ed25519_signature_for_matching_output() {
+        let env = Env::default();
+        let contract_id = env.register(RangeTestContract, ());
+        let owner = Address::generate(&env);
+        let admin_pk = BytesN::from_array(&env, &[7u8; 32]);
+        let bad_sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        env.as_contract(&contract_id, || {
+            init_vrf(&env, Some(admin_pk), &owner).unwrap();
+            let output = evaluate_vrf(&env, 1).unwrap();
+            let _ = verify_vrf(&env, 1, output, 1, &bad_sig);
+        });
+    }
 }
 
