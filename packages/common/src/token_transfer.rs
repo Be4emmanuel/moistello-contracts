@@ -87,8 +87,12 @@ pub fn transfer_to_contract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soroban_sdk::contract;
     use soroban_sdk::testutils::Address as _;
     use soroban_sdk::token::StellarAssetClient;
+
+    #[contract]
+    struct TokenTransferTestContract;
 
     #[test]
     fn test_safe_transfer_invalid_amount() {
@@ -135,5 +139,36 @@ mod tests {
         assert_eq!(safe_transfer(&env, &token.address(), &from, &to, &200), Ok(()));
         assert_eq!(client.balance(&from), 300);
         assert_eq!(client.balance(&to), 200);
+    }
+
+    #[test]
+    fn test_transfer_to_contract_success_and_error_paths() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(TokenTransferTestContract, ());
+        let admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(admin);
+        let client = StellarAssetClient::new(&env, &token.address());
+        let sender = Address::generate(&env);
+
+        client.mint(&sender, &400);
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &0),
+                Err(TokenTransferError::TransferFailed)
+            );
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &500),
+                Err(TokenTransferError::InsufficientBalance)
+            );
+            assert_eq!(
+                transfer_to_contract(&env, &token.address(), &sender, &150),
+                Ok(())
+            );
+        });
+
+        assert_eq!(client.balance(&sender), 250);
+        assert_eq!(client.balance(&contract_id), 150);
     }
 }
