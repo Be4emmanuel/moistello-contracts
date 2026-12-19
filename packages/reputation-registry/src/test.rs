@@ -462,3 +462,66 @@ fn set_last_round_overwrites_round_scoped_to_member_and_circle() {
         );
     });
 }
+
+#[test]
+fn test_get_history_enforces_pause_gate_like_get_score() {
+    let env = Env::default();
+    let (client, admin) = setup(&env);
+    let user = Address::generate(&env);
+
+    client.record_activity(&user, &ACTIVITY_JOIN, &100);
+    assert_eq!(client.get_history(&user, &0, &10).len(), 1);
+
+    client.pause_registry(&admin);
+    assert_eq!(
+        client.try_get_score(&user),
+        Err(Ok(ReputationError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_get_history(&user, &0, &10),
+        Err(Ok(ReputationError::ContractPaused))
+    );
+
+    client.unpause_registry(&admin);
+    assert_eq!(client.get_history(&user, &0, &10).len(), 1);
+}
+
+#[test]
+fn test_init_rejects_reinitialization() {
+    let env = Env::default();
+    let (client, _admin) = setup(&env);
+    let attacker = Address::generate(&env);
+
+    assert_eq!(
+        client.try_init(&attacker),
+        Err(Ok(ReputationError::AlreadyInitialized))
+    );
+}
+
+#[test]
+fn test_increment_streak_increments_isolates_and_saturates() {
+    let env = Env::default();
+    let contract_id = env.register(ReputationRegistry, ());
+    let member = Address::generate(&env);
+    let other_member = Address::generate(&env);
+    let circle = Address::generate(&env);
+    let other_circle = Address::generate(&env);
+
+    env.as_contract(&contract_id, || {
+        assert_eq!(crate::storage::get_streak(&env, &member, &circle), 0);
+
+        crate::storage::increment_streak(&env, &member, &circle);
+        crate::storage::increment_streak(&env, &member, &circle);
+        assert_eq!(crate::storage::get_streak(&env, &member, &circle), 2);
+
+        // Isolation across member and circle keys.
+        assert_eq!(crate::storage::get_streak(&env, &other_member, &circle), 0);
+        assert_eq!(crate::storage::get_streak(&env, &member, &other_circle), 0);
+
+        // Saturation at u32::MAX prevents overflow panic.
+        let key = DataKey::Streak(member.clone(), circle.clone());
+        env.storage().persistent().set(&key, &u32::MAX);
+        crate::storage::increment_streak(&env, &member, &circle);
+        assert_eq!(crate::storage::get_streak(&env, &member, &circle), u32::MAX);
+    });
+}

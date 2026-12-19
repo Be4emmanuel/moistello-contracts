@@ -138,7 +138,7 @@ impl ReputationRegistry {
         user: Address,
         page: u32,
         page_size: u32,
-    ) -> soroban_sdk::Vec<types::Activity> {
+    ) -> Result<soroban_sdk::Vec<types::Activity>, types::ReputationError> {
         contract::get_history(&env, &user, page, page_size)
     }
     pub fn pause_registry(env: Env, admin: Address) -> Result<(), types::ReputationError> {
