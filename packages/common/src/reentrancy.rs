@@ -257,4 +257,34 @@ mod tests {
             assert!(!locked);
         });
     }
+
+    // ── my_mutating_fn usage pattern coverage (#652) ────────────────────────
+
+    #[test]
+    fn test_my_mutating_fn_guards_against_reentry_and_releases_lock() {
+        fn my_mutating_fn(env: &Env, recurse: bool) -> Result<u32, ReentrancyError> {
+            let _guard = ReentrancyGuard::new(env)?;
+            if recurse {
+                return my_mutating_fn(env, false);
+            }
+            let counter_key = symbol_short!("cnt");
+            let current: u32 = env.storage().instance().get(&counter_key).unwrap_or(0);
+            let next = current + 1;
+            env.storage().instance().set(&counter_key, &next);
+            Ok(next)
+        }
+
+        let env = Env::default();
+        let contract_id = env.register(ReentrancyTestContract, ());
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(my_mutating_fn(&env, false), Ok(1));
+            assert_eq!(
+                my_mutating_fn(&env, true),
+                Err(ReentrancyError::ReentrantCall)
+            );
+            // Lock must be released after both success and reentrant failure.
+            assert_eq!(my_mutating_fn(&env, false), Ok(2));
+        });
+    }
 }

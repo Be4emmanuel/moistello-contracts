@@ -142,6 +142,30 @@ mod tests {
     }
 
     #[test]
+    fn test_safe_transfer_full_balance_and_overdraft_leaves_balances_unchanged() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(admin);
+        let client = StellarAssetClient::new(&env, &token.address());
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+
+        client.mint(&from, &250);
+        assert_eq!(
+            safe_transfer(&env, &token.address(), &from, &to, &251),
+            Err(TokenTransferError::InsufficientBalance)
+        );
+        assert_eq!(client.balance(&from), 250);
+        assert_eq!(client.balance(&to), 0);
+
+        assert_eq!(safe_transfer(&env, &token.address(), &from, &to, &250), Ok(()));
+        assert_eq!(client.balance(&from), 0);
+        assert_eq!(client.balance(&to), 250);
+    }
+
+    #[test]
+    fn test_transfer_from_contract_success_and_error_paths() {
     fn test_transfer_to_contract_success_and_error_paths() {
         let env = Env::default();
         env.mock_all_auths();
@@ -149,6 +173,21 @@ mod tests {
         let admin = Address::generate(&env);
         let token = env.register_stellar_asset_contract_v2(admin);
         let client = StellarAssetClient::new(&env, &token.address());
+        let recipient = Address::generate(&env);
+
+        client.mint(&contract_id, &300);
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(
+                transfer_from_contract(&env, &token.address(), &recipient, &0),
+                Err(TokenTransferError::TransferFailed)
+            );
+            assert_eq!(
+                transfer_from_contract(&env, &token.address(), &recipient, &500),
+                Err(TokenTransferError::InsufficientBalance)
+            );
+            assert_eq!(
+                transfer_from_contract(&env, &token.address(), &recipient, &120),
         let sender = Address::generate(&env);
 
         client.mint(&sender, &400);
@@ -168,6 +207,8 @@ mod tests {
             );
         });
 
+        assert_eq!(client.balance(&contract_id), 180);
+        assert_eq!(client.balance(&recipient), 120);
         assert_eq!(client.balance(&sender), 250);
         assert_eq!(client.balance(&contract_id), 150);
     }
