@@ -59,6 +59,30 @@ fn remove_proposal_from_status_index(env: &Env, status: &ProposalStatus, proposa
     ttl::extend_persistent(env, &key);
 }
 
+/// Initializes the governance contract with an administrator and configuration.
+///
+/// # Authorization
+/// Requires `admin.require_auth()`. May only be called once.
+///
+/// # Arguments
+/// * `admin` — governance administrator address.
+/// * `config` — initial [`GovernanceConfig`] (`proposal_deposit` and
+///   `min_proposal_deposit` in `i128` bookkeeping units, `voting_period_seconds`
+///   and `timelock_seconds` in seconds, `quorum_votes` as an absolute vote
+///   count, and `pass_threshold_bps` in basis points `1..=10_000`).
+///
+/// # Storage
+/// Writes instance keys `DataKey::Admin`, `DataKey::Config`, and
+/// `DataKey::ProposalCount` (initialized to `0`), and extends instance TTL.
+///
+/// # Events
+/// None.
+///
+/// # Errors
+/// * [`GovernanceError::AlreadyInitialized`] if the contract is already initialized.
+/// * [`GovernanceError::InvalidConfig`] if `min_proposal_deposit < 0`,
+///   `proposal_deposit < min_proposal_deposit`, or `pass_threshold_bps` is `0`
+///   or exceeds `10_000`.
 pub fn init(env: &Env, admin: &Address, config: &GovernanceConfig) -> Result<(), GovernanceError> {
     admin.require_auth();
     if env.storage().instance().has(&DataKey::Admin) {
@@ -296,6 +320,32 @@ pub fn cast_vote(
     Ok(())
 }
 
+/// Delegates the caller's voting power to `delegatee` (single-hop only).
+///
+/// If `delegator` already had a previous delegatee, they are removed from
+/// that delegatee's delegator list before the new delegation is recorded.
+///
+/// # Authorization
+/// Requires `delegator.require_auth()`. Rejected while paused.
+///
+/// # Arguments
+/// * `delegator` — address delegating its voting power.
+/// * `delegatee` — address receiving the delegated voting power.
+///
+/// # Storage
+/// Reads and updates persistent keys `DataKey::Delegation(delegator)`,
+/// `DataKey::Delegation(delegatee)`, `DataKey::Delegators(delegator)`,
+/// `DataKey::Delegators(delegatee)`, and `DataKey::Delegators(old_delegatee)`
+/// when replacing an existing delegation.
+///
+/// # Events
+/// Emits [`Delegated`] with `delegator` and `delegatee`.
+///
+/// # Errors
+/// * [`GovernanceError::ContractPaused`] if the contract is paused.
+/// * [`GovernanceError::CircularDelegation`] if `delegator == delegatee`,
+///   `delegatee` has already delegated to someone else (transitive delegation),
+///   or `delegator` currently has delegators of its own.
 pub fn delegate(
     env: &Env,
     delegator: &Address,
@@ -348,6 +398,26 @@ pub fn delegate(
     Ok(())
 }
 
+/// Revokes any active voting-power delegation for `delegator`.
+///
+/// If `delegator` has no active delegation, this is a no-op and returns `Ok(())`.
+///
+/// # Authorization
+/// Requires `delegator.require_auth()`. Rejected while paused.
+///
+/// # Arguments
+/// * `delegator` — address revoking its outgoing delegation.
+///
+/// # Storage
+/// Reads and removes persistent key `DataKey::Delegation(delegator)` and
+/// removes `delegator` from persistent key `DataKey::Delegators(old_delegatee)`
+/// when a delegation exists.
+///
+/// # Events
+/// Emits [`DelegationRevoked`] with `delegator` if a delegation was removed.
+///
+/// # Errors
+/// * [`GovernanceError::ContractPaused`] if the contract is paused.
 pub fn revoke_delegation(env: &Env, delegator: &Address) -> Result<(), GovernanceError> {
     pause::when_not_paused(env).map_err(|_| GovernanceError::ContractPaused)?;
     delegator.require_auth();
@@ -749,10 +819,36 @@ pub fn cancel_config_update(env: &Env, admin: &Address) -> Result<(), Governance
     Ok(())
 }
 
+/// Returns the currently queued [`PendingConfigUpdate`], if any.
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Storage
+/// Reads instance key `DataKey::PendingConfig`.
+///
+/// # Events
+/// None.
 pub fn get_pending_config_update(env: &Env) -> Option<PendingConfigUpdate> {
     env.storage().instance().get(&DataKey::PendingConfig)
 }
 
+/// Returns the full [`Proposal`] record for `id`.
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Arguments
+/// * `id` — unique proposal identifier (`u64`).
+///
+/// # Storage
+/// Reads persistent key `DataKey::Proposal(id)`.
+///
+/// # Events
+/// None.
+///
+/// # Errors
+/// * [`GovernanceError::ProposalNotFound`] if no proposal exists for `id`.
 pub fn get_proposal(env: &Env, id: u64) -> Result<Proposal, GovernanceError> {
     env.storage()
         .persistent()
@@ -799,6 +895,23 @@ fn proposal_metadata(proposal: Proposal) -> ProposalMetadata {
     }
 }
 
+/// Returns a paginated list of proposal metadata entries starting at `cursor`.
+///
+/// The page size is capped at `50` entries per call.
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Arguments
+/// * `cursor` — proposal ID (`u64`) to begin scanning from (inclusive).
+/// * `limit` — maximum number of entries to return (capped at `50`).
+///
+/// # Storage
+/// Reads instance key `DataKey::ProposalCount` and persistent keys
+/// `DataKey::Proposal(id)` for IDs scanned in the range `[cursor, total)`.
+///
+/// # Events
+/// None.
 pub fn get_proposal_metadata_page(env: &Env, cursor: u64, limit: u32) -> ProposalMetadataPage {
     let total: u64 = env
         .storage()
@@ -825,6 +938,20 @@ pub fn get_proposal_metadata_page(env: &Env, cursor: u64, limit: u32) -> Proposa
     }
 }
 
+/// Returns the [`VoteRecord`] cast by `voter` on `proposal_id`, if any.
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Arguments
+/// * `proposal_id` — unique proposal identifier (`u64`).
+/// * `voter` — voter address to query.
+///
+/// # Storage
+/// Reads persistent key `DataKey::Vote(proposal_id, voter)`.
+///
+/// # Events
+/// None.
 pub fn get_vote(env: &Env, proposal_id: u64, voter: &Address) -> Option<VoteRecord> {
     env.storage()
         .persistent()
@@ -874,6 +1001,28 @@ pub fn get_vote_power(env: &Env, voter: &Address) -> i128 {
     }
 }
 
+/// Links the external staking contract used to compute voting power.
+///
+/// # Authorization
+/// Caller must match the stored admin and satisfy `admin.require_auth()`.
+/// Rejected while paused.
+///
+/// # Arguments
+/// * `admin` — governance administrator address.
+/// * `staking` — address of the staking contract exposing `get_voting_power`
+///   and `get_all_stakers`.
+///
+/// # Storage
+/// Reads instance key `DataKey::Admin` and writes instance key
+/// `DataKey::StakingContract`.
+///
+/// # Events
+/// None.
+///
+/// # Errors
+/// * [`GovernanceError::ContractPaused`] if the contract is paused.
+/// * [`GovernanceError::NotInitialized`] if the contract is not initialized.
+/// * [`GovernanceError::Unauthorized`] if `admin` does not match the stored admin.
 pub fn set_staking_contract(
     env: &Env,
     admin: &Address,
@@ -895,6 +1044,19 @@ pub fn set_staking_contract(
     Ok(())
 }
 
+/// Returns the active [`GovernanceConfig`].
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Storage
+/// Reads instance key `DataKey::Config`.
+///
+/// # Events
+/// None.
+///
+/// # Errors
+/// * [`GovernanceError::NotInitialized`] if the contract has not been initialized.
 pub fn get_config(env: &Env) -> Result<GovernanceConfig, GovernanceError> {
     env.storage()
         .instance()
@@ -902,6 +1064,26 @@ pub fn get_config(env: &Env) -> Result<GovernanceConfig, GovernanceError> {
         .ok_or(GovernanceError::NotInitialized)
 }
 
+/// Pauses all mutable governance operations (emergency stop).
+///
+/// # Authorization
+/// Caller must match the stored admin; delegates auth verification and state
+/// update to `common::pause::pause`.
+///
+/// # Arguments
+/// * `admin` — governance administrator address.
+///
+/// # Storage
+/// Reads instance key `DataKey::Admin` and updates the pause flag via
+/// `common::pause::pause`.
+///
+/// # Events
+/// Emits the pause event from `common::pause::pause`.
+///
+/// # Errors
+/// * [`GovernanceError::NotInitialized`] if the contract has not been initialized.
+/// * [`GovernanceError::Unauthorized`] if `admin` does not match the stored admin.
+/// * [`GovernanceError::ContractPaused`] if `common::pause::pause` returns an error.
 pub fn pause(env: &Env, admin: &Address) -> Result<(), GovernanceError> {
     let s: Address = env
         .storage()
@@ -914,6 +1096,26 @@ pub fn pause(env: &Env, admin: &Address) -> Result<(), GovernanceError> {
     pause::pause(env, admin).map_err(|_| GovernanceError::ContractPaused)
 }
 
+/// Resumes mutable governance operations after a pause.
+///
+/// # Authorization
+/// Caller must match the stored admin; delegates auth verification and state
+/// update to `common::pause::unpause`.
+///
+/// # Arguments
+/// * `admin` — governance administrator address.
+///
+/// # Storage
+/// Reads instance key `DataKey::Admin` and updates the pause flag via
+/// `common::pause::unpause`.
+///
+/// # Events
+/// Emits the unpause event from `common::pause::unpause`.
+///
+/// # Errors
+/// * [`GovernanceError::NotInitialized`] if the contract has not been initialized.
+/// * [`GovernanceError::Unauthorized`] if `admin` does not match the stored admin.
+/// * [`GovernanceError::ContractPaused`] if `common::pause::unpause` returns an error.
 pub fn unpause(env: &Env, admin: &Address) -> Result<(), GovernanceError> {
     let s: Address = env
         .storage()
@@ -926,6 +1128,22 @@ pub fn unpause(env: &Env, admin: &Address) -> Result<(), GovernanceError> {
     pause::unpause(env, admin).map_err(|_| GovernanceError::ContractPaused)
 }
 
+/// Returns the currently held bookkept deposit (`i128`) for proposal `id`.
+///
+/// Returns `None` once the deposit has been refunded or forfeited (upon
+/// finalization, cancellation, or expiration), or if the proposal does not exist.
+///
+/// # Authorization
+/// Read-only; no authorization required.
+///
+/// # Arguments
+/// * `id` — unique proposal identifier (`u64`).
+///
+/// # Storage
+/// Reads persistent key `DataKey::Deposit(id)`.
+///
+/// # Events
+/// None.
 pub fn get_deposit(env: &Env, id: u64) -> Option<i128> {
     env.storage().persistent().get(&DataKey::Deposit(id))
 }

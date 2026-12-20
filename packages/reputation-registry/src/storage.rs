@@ -100,6 +100,22 @@ pub fn add_activity(env: &Env, member: &Address, activity_type: u32, impact: u32
     ttl::extend_persistent(env, &key);
 }
 
+/// Returns the last recorded round number for `member` in `circle_id`.
+///
+/// Defaults to `0` if no round has been recorded for the `(member, circle_id)` pair.
+///
+/// # Authorization
+/// Internal storage helper; callers are responsible for authorization checks.
+///
+/// # Arguments
+/// * `member` — member address whose round cursor is queried.
+/// * `circle_id` — circle contract address scoping the round number.
+///
+/// # Storage
+/// Reads persistent key `DataKey::LastRound(member, circle_id)` and extends its TTL.
+///
+/// # Events
+/// None.
 pub fn get_last_round(env: &Env, member: &Address, circle_id: &Address) -> u32 {
     let key = DataKey::LastRound(member.clone(), circle_id.clone());
     let round = env.storage().persistent().get(&key).unwrap_or(0u32);
@@ -107,6 +123,21 @@ pub fn get_last_round(env: &Env, member: &Address, circle_id: &Address) -> u32 {
     round
 }
 
+/// Sets the last recorded round number for `member` in `circle_id`.
+///
+/// # Authorization
+/// Internal storage helper; callers are responsible for authorization checks.
+///
+/// # Arguments
+/// * `member` — member address whose round cursor is updated.
+/// * `circle_id` — circle contract address scoping the round number.
+/// * `round` — round number (`u32`) to store.
+///
+/// # Storage
+/// Writes persistent key `DataKey::LastRound(member, circle_id)` and extends its TTL.
+///
+/// # Events
+/// None.
 pub fn set_last_round(env: &Env, member: &Address, circle_id: &Address, round: u32) {
     let key = DataKey::LastRound(member.clone(), circle_id.clone());
     env.storage().persistent().set(&key, &round);
