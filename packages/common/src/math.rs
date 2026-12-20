@@ -283,8 +283,8 @@ mod fp_tests {
         // (a * b) / b == a when no rounding loss occurs.
         let a = 5 * SCALAR;
         let b = 4 * SCALAR;
-        let product = fp_mul(a, b).unwrap(); // 20.0
-        let result = fp_div(product, b).unwrap(); // 20.0 / 4.0 = 5.0
+        let product = fp_mul(a, b).expect("fp_mul should succeed"); // 20.0
+        let result = fp_div(product, b).expect("fp_div should succeed"); // 20.0 / 4.0 = 5.0
         assert_eq!(result, a);
     }
 
@@ -292,8 +292,8 @@ mod fp_tests {
     fn fp_add_sub_inverse() {
         let a = 123_456_789_i128;
         let b = 987_654_321_i128;
-        let sum = fp_add(a, b).unwrap();
-        let back = fp_sub(sum, b).unwrap();
+        let sum = fp_add(a, b).expect("fp_add should succeed");
+        let back = fp_sub(sum, b).expect("fp_sub should succeed");
         assert_eq!(back, a);
     }
 
